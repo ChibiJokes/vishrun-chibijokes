@@ -264,6 +264,11 @@ function substitute(template, fullMatch, groups) {
       i += 2;
       continue;
     }
+    if (next === "&") {
+      out += fullMatch;
+      i += 2;
+      continue;
+    }
     if (next >= "0" && next <= "9") {
       let endNum = i + 2;
       while (endNum < template.length && template[endNum] >= "0" && template[endNum] <= "9")
@@ -719,7 +724,7 @@ async function handleTriggerSlash(payload, ctx, deps = {}) {
   await (deps.fallback ?? handleClipboardWriteText)({ text: command }, ctx);
 }
 function triggerSlashShim() {
-  return `<script>(function(){` + `if(typeof window.triggerSlash==='function')return;` + `window.triggerSlash=function(cmd){` + `try{window.spindleSandbox.postMessage({kind:'trigger-slash',payload:{command:String(cmd)}});}catch(e){}` + `return Promise.resolve('');` + `};` + `})();</script>`;
+  return `<script>(function(){` + `if(typeof window.triggerSlash==='function')return;` + `window.triggerSlash=function(cmd){` + `try{window.spindleSandbox.postMessage({kind:'trigger-slash',payload:{command:String(cmd)}});}catch(e){}` + `return Promise.resolve('');` + `};` + `})();<\/script>`;
 }
 
 // src/core/diagnostics.ts
@@ -824,7 +829,7 @@ async function transformHtmlForTailwind(html, ctx) {
   if (bundles.every((b) => b === ""))
     return html;
   const stripped = html.replace(TAILWIND_SCRIPT_RE, "");
-  const inline = bundles.filter((b) => b !== "").map((b) => `<script>${b}</script>`).join("");
+  const inline = bundles.filter((b) => b !== "").map((b) => `<script>${b}<\/script>`).join("");
   const textColorOverride = detectCardColorScheme(html) === null ? "<style>:root{color:#000 !important}</style>" : "";
   return textColorOverride + inline + stripped;
 }
@@ -851,7 +856,7 @@ function escapeScriptBody(body) {
 }
 function inlineScriptTag(originalTag, body) {
   const type = originalTag.match(/\btype\s*=\s*["']([^"']+)["']/i);
-  return `<script${type ? ` type="${type[1]}"` : ""}>${escapeScriptBody(body)}</script>`;
+  return `<script${type ? ` type="${type[1]}"` : ""}>${escapeScriptBody(body)}<\/script>`;
 }
 function extractCdnScriptUrls(html) {
   if (html.indexOf("<script") === -1)
@@ -1003,7 +1008,7 @@ function htmlSafeJsonStringify(value) {
   return JSON.stringify(value).replace(/</g, "\\u003c");
 }
 function buildFontConfigScript(entries) {
-  return `<script type="application/vishrun-font-config" data-vishrun-fonts>${htmlSafeJsonStringify(entries)}</script>`;
+  return `<script type="application/vishrun-font-config" data-vishrun-fonts>${htmlSafeJsonStringify(entries)}<\/script>`;
 }
 async function transformHtmlForGoogleFonts(html, ctx) {
   const links = extractGoogleFontsLinks(html);
@@ -1274,7 +1279,7 @@ Z.prototype.chain=tf,Z.prototype.commit=rf,Z.prototype.next=ef,Z.prototype.plant
 
 // src/render/lodash-shim.ts
 function lodashShim() {
-  return "<script>" + lodash_4_18_1_min_default + "</script>";
+  return "<script>" + lodash_4_18_1_min_default + "<\/script>";
 }
 
 // src/render/chat-variables-shim.ts
@@ -1626,7 +1631,7 @@ window.setVariable = function(key, value){
   return postRequest('th-set-variable', { key: key, value: value });
 };
 ${chatVariablesShim()}
-})();</script>`;
+})();<\/script>`;
 }
 
 // src/backend/mvu-parser.ts
@@ -1827,7 +1832,7 @@ var jquery_3_5_1_min_default = `/*! jQuery v3.5.1 | (c) JS Foundation and other 
 
 // src/render/jquery-shim.ts
 function jqueryShim() {
-  return "<script>" + jquery_3_5_1_min_default + "</script>";
+  return "<script>" + jquery_3_5_1_min_default + "<\/script>";
 }
 var JQUERY_CDN_SCRIPT_RE = /<script\b[^>]*\bsrc\s*=\s*["'][^"']*\b(?:code\.jquery\.com|cdnjs\.cloudflare\.com|unpkg\.com|cdn\.jsdelivr\.net)\/[^"']*\bjquery[^"']*["'][^>]*>\s*<\/script>/gi;
 function stripCdnJQuery(html) {
@@ -1904,7 +1909,7 @@ window.errorCatched = function(fn){
     catch (e) { try { console.error('[vishrun:mvu] errorCatched:', e); } catch (_e) {} throw e; }
   };
 };
-})();</script>`;
+})();<\/script>`;
 }
 
 // src/render/size-reporter.ts
@@ -2026,7 +2031,7 @@ function buildSizeReporterShell() {
     init();
   }
 })();
-</script>`;
+<\/script>`;
 }
 
 // src/render/viewport-shim.ts
@@ -2099,7 +2104,7 @@ function buildRawViewportNeutralizerScript() {
     pass();
   }
   window.addEventListener('load', pass);
-})();</script>`;
+})();<\/script>`;
 }
 
 // src/render/widget-iframe.ts
@@ -2354,10 +2359,10 @@ function jsRunnerLayoutReset() {
 }
 function setChatMessagesShim() {
   const diagJson = JSON.stringify(VSH_VISHRUN_DIAG);
-  return `<script>(function(){` + `var VSH_DIAG = ${diagJson};` + `var _scmCallId = 0;` + `window.setChatMessages = function(chat_messages){` + `var callId = (_scmCallId = (_scmCallId + 1) | 0);` + `if (VSH_DIAG) {` + `try { console.log('[vishrun:bridge] shim-call', JSON.stringify({` + `kind: 'set-chat-messages', fromIframeMessageId: null, input: chat_messages, callId: callId` + `})); } catch(e){}` + `}` + `try{` + `if(window.spindleSandbox && typeof window.spindleSandbox.postMessage==='function'){` + `window.spindleSandbox.postMessage({kind:'set-chat-messages',payload:chat_messages});` + `if (VSH_DIAG) {` + `try { console.log('[vishrun:bridge] shim-result', JSON.stringify({` + `kind: 'set-chat-messages', fromIframeMessageId: null, callId: callId,` + `ok: true, responseShape: 'posted'` + `})); } catch(e){}` + `}` + `}` + `}catch(e){` + `if (VSH_DIAG) {` + `try { console.log('[vishrun:bridge] shim-result', JSON.stringify({` + `kind: 'set-chat-messages', fromIframeMessageId: null, callId: callId,` + `ok: false, responseShape: 'error', responseHead: String(e && e.message || e)` + `})); } catch(_e){}` + `}` + `}` + `};` + `})();</script>`;
+  return `<script>(function(){` + `var VSH_DIAG = ${diagJson};` + `var _scmCallId = 0;` + `window.setChatMessages = function(chat_messages){` + `var callId = (_scmCallId = (_scmCallId + 1) | 0);` + `if (VSH_DIAG) {` + `try { console.log('[vishrun:bridge] shim-call', JSON.stringify({` + `kind: 'set-chat-messages', fromIframeMessageId: null, input: chat_messages, callId: callId` + `})); } catch(e){}` + `}` + `try{` + `if(window.spindleSandbox && typeof window.spindleSandbox.postMessage==='function'){` + `window.spindleSandbox.postMessage({kind:'set-chat-messages',payload:chat_messages});` + `if (VSH_DIAG) {` + `try { console.log('[vishrun:bridge] shim-result', JSON.stringify({` + `kind: 'set-chat-messages', fromIframeMessageId: null, callId: callId,` + `ok: true, responseShape: 'posted'` + `})); } catch(e){}` + `}` + `}` + `}catch(e){` + `if (VSH_DIAG) {` + `try { console.log('[vishrun:bridge] shim-result', JSON.stringify({` + `kind: 'set-chat-messages', fromIframeMessageId: null, callId: callId,` + `ok: false, responseShape: 'error', responseHead: String(e && e.message || e)` + `})); } catch(_e){}` + `}` + `}` + `};` + `})();<\/script>`;
 }
 function clipboardAlertShim() {
-  return `<script>(function(){` + `try{` + `if(!navigator.clipboard){Object.defineProperty(navigator,'clipboard',{value:{},configurable:true});}` + `navigator.clipboard.writeText=function(text){` + `try{window.spindleSandbox.postMessage({kind:'clipboard-write-text',payload:{text:String(text)}});return Promise.resolve();}` + `catch(e){return Promise.reject(e);}` + `};` + `}catch(e){}` + `window.alert=function(msg){` + `try{window.spindleSandbox.postMessage({kind:'alert',payload:{message:String(msg)}});}catch(e){}` + `};` + `})();</script>`;
+  return `<script>(function(){` + `try{` + `if(!navigator.clipboard){Object.defineProperty(navigator,'clipboard',{value:{},configurable:true});}` + `navigator.clipboard.writeText=function(text){` + `try{window.spindleSandbox.postMessage({kind:'clipboard-write-text',payload:{text:String(text)}});return Promise.resolve();}` + `catch(e){return Promise.reject(e);}` + `};` + `}catch(e){}` + `window.alert=function(msg){` + `try{window.spindleSandbox.postMessage({kind:'alert',payload:{message:String(msg)}});}catch(e){}` + `};` + `})();<\/script>`;
 }
 function externalImageProxyHelper() {
   return `<script>
@@ -2702,7 +2707,7 @@ function externalImageProxyHelper() {
     init();
   }
 })();
-</script>`;
+<\/script>`;
 }
 function fontFaceHelper() {
   return `<script>
@@ -2763,7 +2768,7 @@ function fontFaceHelper() {
     init();
   }
 })();
-</script>`;
+<\/script>`;
 }
 function injectIntoHead(html, blob) {
   const openHead = html.match(/<head\b[^>]*>/i);
@@ -5777,7 +5782,7 @@ if(window.spindleSandbox&&typeof window.spindleSandbox.onMessage==='function'){
     window.eventSource.emit(msg.event,msg.data);
   });
 }
-})()</script>`;
+})()<\/script>`;
 var CLIPBOARD_SHIM = `<script>(function(){
 try{
 if(!navigator.clipboard){Object.defineProperty(navigator,'clipboard',{value:{},configurable:true});}
@@ -5789,7 +5794,7 @@ catch(e){return Promise.reject(e);}
 window.alert=function(msg){
 try{window.spindleSandbox.postMessage({kind:'alert',payload:{message:String(msg)}});}catch(e){}
 };
-})()</script>`;
+})()<\/script>`;
 var BRIDGED_EVENTS = [
   "CHAT_CHANGED",
   "CHAT_SWITCHED",
@@ -5919,7 +5924,7 @@ class ScriptRunner {
         `<script>
 // [vishrun] Script: ${script.name}
 ${script.content}
-</script>`
+<\/script>`
       ].join(`
 `);
       const handle = this.ctx.dom.createSandboxFrame({
