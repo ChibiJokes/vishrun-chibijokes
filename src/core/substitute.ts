@@ -1,11 +1,14 @@
 /**
- * Apply `$0` / `$1..$N` backreferences and the `{{match}}` macro in a card's
+ * Apply `$0` / `$&` / `$1..$N` backreferences and the `{{match}}` macro in a card's
  * `replaceString`.
  *
  *  - `$0` / `{{match}}` → the full match string (entire trigger). `{{match}}`
  *    is the SillyTavern regex-context macro; Lumiverse's macro engine has no
  *    such macro, so we expand it here while the full match is in hand (used by
  *    the Jujutsu Check scripts, `{{setvar::var::$N}}{{match}}`).
+ *  - `$&`   → the full match too, as in String.replace. Lumiverse knows it, and
+ *             cards use it to store a value and keep the text
+ *             (`{{setchatvar::var::$N}}$&`).
  *  - `$1..$N` → 1-indexed capture groups.
  *  - `$$`   → escaped literal `$` (defensive — none of the cards in scope
  *             use it, but the standard String.replace contract includes it).
@@ -33,6 +36,7 @@ export function substitute(template: string, fullMatch: string, groups: string[]
     }
     const next = template[i + 1];
     if (next === '$') { out += '$'; i += 2; continue; }
+    if (next === '&') { out += fullMatch; i += 2; continue; }
     if (next >= '0' && next <= '9') {
       // Greedy: $12 reads as group 12 if present, else falls back to $1 + '2'.
       // Cards in scope only use single-digit references, but be sane about it.
