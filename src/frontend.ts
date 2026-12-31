@@ -11,6 +11,7 @@ import { createScriptsPanel, type ScriptsPanel, type OnReloadScript } from './se
 import { ScriptRunner } from './settings/script-runner';
 import { loadEnabledScripts, initScriptStorage, getActiveLoomPresetId } from './settings/script-storage';
 import { requestRegexTakeover } from './core/regex-takeover-client';
+import { createScriptToolsClient } from './core/script-tools-client';
 
 interface ChatChangedPayload {
   chatId?: string | null;
@@ -498,6 +499,9 @@ export function setup(ctx: SpindleFrontendContext) {
   (window as any).__vishrunMessageRender = messageRenderBridge;
   (window as any).__vishrunTokens = tokensBridge;
 
+  const scriptTools = createScriptToolsClient({ uuid: ctx.uuid, sendToBackend: (message) => ctx.sendToBackend(message) });
+  (window as any).__vishrunTools = scriptTools.bridge;
+
   const syncPreGenerationSubscription = () => {
     ctx.sendToBackend({
       type: 'vsh_pre_generation_subscription',
@@ -690,6 +694,7 @@ export function setup(ctx: SpindleFrontendContext) {
 
   const unsubBackendMsg = ctx.onBackendMessage((msg: unknown) => {
     if (!msg || typeof msg !== 'object') return;
+    if (scriptTools.receive(msg as { type?: string; requestId?: string })) return;
     const m = msg as { type?: string; requestId?: string; result?: unknown; entries?: unknown[]; error?: string; chatId?: string; generationType?: string; activatedWorldInfo?: ActivatedWorldInfoSummary[]; message?: { id?: string; content?: string } };
     if (m.type === 'vsh_user_message_request' && m.requestId && m.chatId && m.message && typeof m.message.id === 'string' && typeof m.message.content === 'string') {
       void runUserMessageHandlers(
@@ -1103,6 +1108,7 @@ export function setup(ctx: SpindleFrontendContext) {
       pending.reject(new Error('Vishrun disposed'));
     }
     pendingNativeResources.clear();
+    scriptTools.dispose();
     try { unregisterDisplayResolver?.(); } catch (_) {}
     localRenderHolds.clear();
     localRenderTargets.clear();
@@ -1113,6 +1119,7 @@ export function setup(ctx: SpindleFrontendContext) {
     delete (window as any).__vishrunEvents;
     delete (window as any).__vishrunMessageRender;
     delete (window as any).__vishrunTokens;
+    delete (window as any).__vishrunTools;
     delete (window as any).__vishrunRegisterPreGeneration;
     delete (window as any).__vishrunRegisterUserMessageProcessor;
     delete (window as any).__vishrunGenerate;
