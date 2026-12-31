@@ -1702,8 +1702,234 @@ function installGenerateRelayHandler() {
   });
 }
 
+// src/backend/script-tools-bridge.ts
+var LOG_PREFIX3 = "[vishrun:script-tools]";
+var NAME_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]{0,47}$/;
+var MAX_TOOLS_PER_PAGE = 16;
+var MAX_PAGES_PER_USER = 12;
+var MAX_RESULT_LENGTH = 60000;
+var ACKNOWLEDGE_TIMEOUT_MS = 5000;
+var DEFAULT_TIMEOUT_MS = 25000;
+var MAX_TIMEOUT_MS = 120000;
+var toolsByUser = new Map;
+var registeredTools = new Map;
+var pendingCalls = new Map;
+var invocationHandlerInstalled = false;
+function normalizeDefinition(value) {
+  if (!value || typeof value !== "object")
+    return null;
+  const raw = value;
+  const name = typeof raw.name === "string" ? raw.name.trim() : "";
+  const description = typeof raw.description === "string" ? raw.description.trim() : "";
+  if (!NAME_PATTERN.test(name) || !description)
+    return null;
+  const parameters = raw.parameters && typeof raw.parameters === "object" && !Array.isArray(raw.parameters) ? raw.parameters : { type: "object", properties: {} };
+  const timeoutMs = Number(raw.timeoutMs);
+  return {
+    name,
+    displayName: typeof raw.displayName === "string" && raw.displayName.trim() ? raw.displayName.trim().slice(0, 80) : name,
+    description: description.slice(0, 4000),
+    parameters,
+    timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, MAX_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS
+  };
+}
+function signatureOf(definition) {
+  return JSON.stringify([definition.displayName, definition.description, definition.parameters]);
+}
+async function mayRegisterTools() {
+  try {
+    return (await api.permissions.getGranted()).includes("tools");
+  } catch (_) {
+    return false;
+  }
+}
+function findTool(userId, name) {
+  for (const tools of toolsByUser.get(userId)?.values() ?? []) {
+    const definition = tools.get(name);
+    if (definition)
+      return definition;
+  }
+  return;
+}
+function setPageTools(userId, pageId, tools) {
+  const pages = toolsByUser.get(userId) ?? new Map;
+  pages.delete(pageId);
+  if (tools)
+    pages.set(pageId, tools);
+  while (pages.size > MAX_PAGES_PER_USER)
+    pages.delete(pages.keys().next().value);
+  if (pages.size > 0)
+    toolsByUser.set(userId, pages);
+  else {
+    toolsByUser.delete(userId);
+    for (const pending of [...pendingCalls.values()]) {
+      if (pending.userId === userId)
+        pending.finish("This tool is not available any more. Continue without it.");
+    }
+  }
+  syncRegistry();
+}
+function forgetTool(userId, name) {
+  const pages = toolsByUser.get(userId);
+  if (!pages)
+    return;
+  for (const [pageId, tools] of [...pages]) {
+    tools.delete(name);
+    if (tools.size === 0)
+      pages.delete(pageId);
+  }
+  if (pages.size === 0)
+    toolsByUser.delete(userId);
+  syncRegistry();
+}
+function syncRegistry() {
+  const wanted = new Map;
+  for (const pages of toolsByUser.values()) {
+    for (const tools of pages.values()) {
+      for (const [name, definition] of tools) {
+        if (!wanted.has(name))
+          wanted.set(name, definition);
+      }
+    }
+  }
+  for (const name of [...registeredTools.keys()]) {
+    if (wanted.has(name))
+      continue;
+    registeredTools.delete(name);
+    api.unregisterTool(name);
+  }
+  for (const [name, definition] of wanted) {
+    const signature = signatureOf(definition);
+    if (registeredTools.get(name)?.signature === signature)
+      continue;
+    registeredTools.set(name, { definition, signature });
+    api.registerTool({
+      name,
+      display_name: definition.displayName,
+      description: definition.description,
+      parameters: definition.parameters,
+      council_eligible: false,
+      inline_available: true
+    });
+  }
+}
+function callPage(definition, args, userId) {
+  const requestId = crypto.randomUUID();
+  return new Promise((resolve) => {
+    let acknowledged = false;
+    const finish = (result) => {
+      if (!pendingCalls.has(requestId))
+        return;
+      pendingCalls.delete(requestId);
+      clearTimeout(acknowledgeTimer);
+      clearTimeout(resultTimer);
+      resolve(result.slice(0, MAX_RESULT_LENGTH));
+    };
+    const giveUp = (reason) => {
+      api.sendToFrontend({ type: "vsh_script_tool_cancel", requestId }, userId);
+      finish(reason);
+    };
+    const acknowledgeTimer = setTimeout(() => {
+      if (acknowledged)
+        return;
+      giveUp("Nobody answered this tool call. Continue without it.");
+      forgetTool(userId, definition.name);
+    }, ACKNOWLEDGE_TIMEOUT_MS);
+    const resultTimer = setTimeout(() => {
+      giveUp("This tool took too long. Continue without it.");
+    }, definition.timeoutMs);
+    pendingCalls.set(requestId, { userId, finish, acknowledge: () => {
+      acknowledged = true;
+    } });
+    api.sendToFrontend({ type: "vsh_script_tool_call", requestId, name: definition.name, args }, userId);
+  });
+}
+function ownArguments(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return {};
+  const out = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === "context" || key.startsWith("__"))
+      continue;
+    out[key] = entry;
+  }
+  return out;
+}
+function installInvocationHandler() {
+  if (invocationHandlerInstalled)
+    return;
+  invocationHandlerInstalled = true;
+  api.on("TOOL_INVOCATION", (payload, userId) => {
+    const call = payload;
+    const name = typeof call?.toolName === "string" ? call.toolName.split(":").pop() ?? "" : "";
+    if (!name || !registeredTools.has(name))
+      return;
+    const definition = userId ? findTool(userId, name) : undefined;
+    if (!userId || !definition)
+      return "This tool is not available here. Continue without it.";
+    return callPage(definition, ownArguments(call?.args), userId);
+  });
+}
+async function setTools(userId, pageId, requestId, value) {
+  const definitions = (Array.isArray(value) ? value : []).slice(0, MAX_TOOLS_PER_PAGE).map(normalizeDefinition).filter((definition) => !!definition);
+  if (definitions.length === 0) {
+    setPageTools(userId, pageId, null);
+    api.sendToFrontend({ type: "vsh_script_tools_status", requestId, ready: true, names: [] }, userId);
+    return;
+  }
+  if (!await mayRegisterTools()) {
+    setPageTools(userId, pageId, null);
+    api.sendToFrontend({
+      type: "vsh_script_tools_status",
+      requestId,
+      ready: false,
+      names: [],
+      reason: "permission"
+    }, userId);
+    return;
+  }
+  installInvocationHandler();
+  setPageTools(userId, pageId, new Map(definitions.map((definition) => [definition.name, definition])));
+  api.sendToFrontend({
+    type: "vsh_script_tools_status",
+    requestId,
+    ready: true,
+    names: definitions.map((definition) => definition.name)
+  }, userId);
+}
+function installScriptToolsBridgeHandler() {
+  api.onFrontendMessage((payload, userId) => {
+    if (!payload || typeof payload !== "object")
+      return;
+    const message = payload;
+    const requestId = typeof message.requestId === "string" ? message.requestId : "";
+    if (message.type === "vsh_script_tools_set") {
+      const pageId = typeof message.pageId === "string" ? message.pageId : "";
+      setTools(userId, pageId, requestId, message.tools).catch((error) => {
+        console.warn(LOG_PREFIX3, "the tools could not be registered:", error);
+        api.sendToFrontend({ type: "vsh_script_tools_status", requestId, ready: false, names: [], reason: "error" }, userId);
+      });
+      return;
+    }
+    if (message.type !== "vsh_script_tool_acknowledge" && message.type !== "vsh_script_tool_result")
+      return;
+    const pending = pendingCalls.get(requestId);
+    if (!pending || pending.userId !== userId)
+      return;
+    if (message.type === "vsh_script_tool_acknowledge") {
+      pending.acknowledge();
+      return;
+    }
+    if (typeof message.error === "string" && message.error) {
+      pending.finish(`This tool failed: ${message.error.slice(0, 500)}`);
+      return;
+    }
+    pending.finish(typeof message.result === "string" ? message.result : JSON.stringify(message.result ?? ""));
+  });
+}
+
 // src/backend/user-message-bridge.ts
-var LOG_PREFIX3 = "[vishrun:user-message]";
+var LOG_PREFIX4 = "[vishrun:user-message]";
 var FRONTEND_TIMEOUT_MS = 110000;
 var HOST_TIMEOUT_MS = 120000;
 var subscribedUsers2 = new Set;
@@ -1758,7 +1984,7 @@ async function requestFrontendProcessing(context, message) {
       if (!pending)
         return;
       api.sendToFrontend({ type: "vsh_user_message_cancel", requestId }, userId);
-      console.warn(LOG_PREFIX3, `frontend handler timed out after ${FRONTEND_TIMEOUT_MS}ms; using original message`);
+      console.warn(LOG_PREFIX4, `frontend handler timed out after ${FRONTEND_TIMEOUT_MS}ms; using original message`);
       pending.resolve(null);
     }, FRONTEND_TIMEOUT_MS);
     const pending = {
@@ -1802,14 +2028,14 @@ async function processGenerationContext(context) {
   if (!result)
     return context;
   if (result.error) {
-    console.warn(LOG_PREFIX3, "frontend handler reported an error:", result.error);
+    console.warn(LOG_PREFIX4, "frontend handler reported an error:", result.error);
   }
   if (result.cancelGeneration) {
     if (result.removeMessage) {
       try {
         await api.chat.deleteMessage(chatId, message.id);
       } catch (error) {
-        console.warn(LOG_PREFIX3, "failed to remove cancelled user message:", error instanceof Error ? error.message : String(error));
+        console.warn(LOG_PREFIX4, "failed to remove cancelled user message:", error instanceof Error ? error.message : String(error));
       }
     }
     return { ...context, cancelGeneration: true };
@@ -2217,6 +2443,7 @@ installDispatchSlashHandler();
 installThHelpersHandler();
 installGenerateRelayHandler();
 installPreGenerationBridgeHandler();
+installScriptToolsBridgeHandler();
 installUserMessageBridgeHandler();
 installMessageRenderBridge();
 installNativeResourceBridge();

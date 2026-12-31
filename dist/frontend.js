@@ -6224,6 +6224,123 @@ function requestRegexTakeover(ctx, characterId, scripts) {
   });
 }
 
+// src/core/script-tools-client.ts
+var STATUS_TIMEOUT_MS = 1e4;
+function createScriptToolsClient(host) {
+  const pageId = host.uuid.v4();
+  const tools = new Map;
+  const waiting = new Map;
+  const running = new Map;
+  const sync = () => new Promise((resolve) => {
+    const requestId = host.uuid.v4();
+    const timer = setTimeout(() => {
+      waiting.delete(requestId);
+      resolve({ ready: false, names: [], reason: "no-answer" });
+    }, STATUS_TIMEOUT_MS);
+    waiting.set(requestId, (status) => {
+      clearTimeout(timer);
+      waiting.delete(requestId);
+      resolve(status);
+    });
+    host.sendToBackend({
+      type: "vsh_script_tools_set",
+      requestId,
+      pageId,
+      tools: [...tools.values()].map(({ spec }) => spec)
+    });
+  });
+  const run = async (requestId, name, args) => {
+    const tool = tools.get(name);
+    if (!tool)
+      return;
+    host.sendToBackend({ type: "vsh_script_tool_acknowledge", requestId });
+    const controller = new AbortController;
+    running.set(requestId, controller);
+    try {
+      const result = await tool.handler(args, { name, signal: controller.signal });
+      if (controller.signal.aborted)
+        return;
+      host.sendToBackend({
+        type: "vsh_script_tool_result",
+        requestId,
+        result: typeof result === "string" ? result : JSON.stringify(result ?? "")
+      });
+    } catch (error) {
+      if (controller.signal.aborted)
+        return;
+      host.sendToBackend({
+        type: "vsh_script_tool_result",
+        requestId,
+        error: (error instanceof Error ? error.message : String(error)) || "Unknown error"
+      });
+    } finally {
+      running.delete(requestId);
+    }
+  };
+  const bridge = Object.freeze({
+    async register(spec, handler) {
+      if (!spec || typeof spec !== "object" || typeof spec.name !== "string" || !/^[a-zA-Z][a-zA-Z0-9_]{0,47}$/.test(spec.name)) {
+        throw new TypeError("A tool needs a name made of letters, digits and underscores");
+      }
+      if (typeof spec.description !== "string" || !spec.description.trim())
+        throw new TypeError("A tool needs a description");
+      if (typeof handler !== "function")
+        throw new TypeError("Tool handler must be a function");
+      const entry = { spec: { ...spec }, handler };
+      tools.set(spec.name, entry);
+      const status = await sync();
+      if (!status.ready || !status.names.includes(spec.name)) {
+        if (tools.get(spec.name) === entry)
+          tools.delete(spec.name);
+        throw new Error(status.reason === "permission" ? 'Vishrun has no permission to offer tools. Allow "tools" for it in the extension settings.' : "The tool could not be registered.");
+      }
+      return () => {
+        if (tools.get(spec.name) !== entry)
+          return;
+        tools.delete(spec.name);
+        sync();
+      };
+    },
+    list: () => [...tools.keys()]
+  });
+  return {
+    bridge,
+    receive(message) {
+      const requestId = message.requestId || "";
+      if (message.type === "vsh_script_tools_status") {
+        waiting.get(requestId)?.({
+          ready: message.ready === true,
+          names: Array.isArray(message.names) ? message.names.map(String) : [],
+          ...typeof message.reason === "string" ? { reason: message.reason } : {}
+        });
+        return true;
+      }
+      if (message.type === "vsh_script_tool_call") {
+        const args = message.args && typeof message.args === "object" ? message.args : {};
+        run(requestId, String(message.name || ""), args);
+        return true;
+      }
+      if (message.type === "vsh_script_tool_cancel") {
+        running.get(requestId)?.abort();
+        running.delete(requestId);
+        return true;
+      }
+      return false;
+    },
+    dispose() {
+      for (const controller of running.values())
+        controller.abort();
+      running.clear();
+      if (tools.size > 0) {
+        tools.clear();
+        host.sendToBackend({ type: "vsh_script_tools_set", requestId: host.uuid.v4(), pageId, tools: [] });
+      }
+      for (const settle of [...waiting.values()])
+        settle({ ready: false, names: [], reason: "disposed" });
+    }
+  };
+}
+
 // src/frontend.ts
 function setup(ctx) {
   const hooks = installMessageHooks(ctx);
@@ -6573,6 +6690,8 @@ function setup(ctx) {
   window.__vishrunEvents = eventBridge;
   window.__vishrunMessageRender = messageRenderBridge;
   window.__vishrunTokens = tokensBridge;
+  const scriptTools = createScriptToolsClient({ uuid: ctx.uuid, sendToBackend: (message) => ctx.sendToBackend(message) });
+  window.__vishrunTools = scriptTools.bridge;
   const syncPreGenerationSubscription = () => {
     ctx.sendToBackend({
       type: "vsh_pre_generation_subscription",
@@ -6746,6 +6865,8 @@ function setup(ctx) {
   };
   const unsubBackendMsg = ctx.onBackendMessage((msg) => {
     if (!msg || typeof msg !== "object")
+      return;
+    if (scriptTools.receive(msg))
       return;
     const m = msg;
     if (m.type === "vsh_user_message_request" && m.requestId && m.chatId && m.message && typeof m.message.id === "string" && typeof m.message.content === "string") {
@@ -7107,6 +7228,7 @@ function setup(ctx) {
       pending.reject(new Error("Vishrun disposed"));
     }
     pendingNativeResources.clear();
+    scriptTools.dispose();
     try {
       unregisterDisplayResolver?.();
     } catch (_) {}
@@ -7119,6 +7241,7 @@ function setup(ctx) {
     delete window.__vishrunEvents;
     delete window.__vishrunMessageRender;
     delete window.__vishrunTokens;
+    delete window.__vishrunTools;
     delete window.__vishrunRegisterPreGeneration;
     delete window.__vishrunRegisterUserMessageProcessor;
     delete window.__vishrunGenerate;
