@@ -1913,6 +1913,14 @@ window.errorCatched = function(fn){
 }
 
 // src/render/size-reporter.ts
+var HOST_FRAME_LIMIT_PX = 4000;
+var TALL_WIDGET_LIMIT_PX = 60000;
+function tallWidgetHeight(payload) {
+  const h = payload && typeof payload === "object" ? payload.height : 0;
+  if (typeof h !== "number" || !Number.isFinite(h) || h <= HOST_FRAME_LIMIT_PX)
+    return 0;
+  return Math.min(TALL_WIDGET_LIMIT_PX, Math.ceil(h));
+}
 function buildSizeReporterShell() {
   return `
 <script>
@@ -1975,6 +1983,24 @@ function buildSizeReporterShell() {
     } catch (e) {}
   }
 
+  // Lumiverse never makes a frame taller than 4000px, so longer widgets were cut
+  // off. Anything above that is told to Vishrun, which gives the frame a minimum
+  // height. The 4000px also stopped widgets that keep growing with their own frame,
+  // so a widget that climbs ten times in a row although its text and width stayed the
+  // same is one of those, and Lumiverse's limit applies to it again.
+  var lastTall = 0, climbs = 0, sameAs = '', runaway = false;
+  function reportTall(h) {
+    if (!window.spindleSandbox || typeof window.spindleSandbox.postMessage !== 'function') return;
+    var tall = !runaway && h > 4000 ? h : 0;
+    if (tall === lastTall) return;
+    var same = window.innerWidth + ':' + document.body.textContent.length;
+    climbs = tall > lastTall && same === sameAs ? climbs + 1 : 0;
+    sameAs = same;
+    if (climbs >= 10) { runaway = true; tall = 0; }
+    lastTall = tall;
+    window.spindleSandbox.postMessage({ kind: 'vishrun-tall-widget', payload: { height: tall } });
+  }
+
   function measureAndPost() {
     scheduled = false;
     try {
@@ -1994,6 +2020,7 @@ function buildSizeReporterShell() {
       if (window.spindleSandbox && typeof window.spindleSandbox.requestResize === 'function') {
         window.spindleSandbox.requestResize(h);
       }
+      reportTall(h);
     } catch (e) {}
   }
 
@@ -2791,12 +2818,25 @@ function applyAdaptiveWidgetSpacing(iframe, payload) {
   iframe.style.marginLeft = "0";
   iframe.setAttribute("data-vishrun-own-spacing", ownsVerticalSpacing ? "1" : "0");
 }
+function applyTallWidget(iframe, payload) {
+  const h = tallWidgetHeight(payload);
+  const next = h ? h + "px" : "";
+  if (iframe.style.minHeight === next)
+    return;
+  iframe.dispatchEvent(new CustomEvent("lumiverse:message-content-layout", {
+    bubbles: true,
+    detail: { preserveScrollAnchor: true }
+  }));
+  iframe.style.minHeight = next;
+}
 function routeChildMessage(frame, payload, ctx, iframeCtx) {
   if (!payload || typeof payload !== "object")
     return;
   const p = payload;
   if (p.kind === "vishrun-layout-metrics") {
     applyAdaptiveWidgetSpacing(frame.element, p.payload);
+  } else if (p.kind === "vishrun-tall-widget") {
+    applyTallWidget(frame.element, p.payload);
   } else if (p.kind === "set-chat-messages") {
     handleSetChatMessages(frame.element, p.payload, ctx);
   } else if (p.kind === "clipboard-write-text") {
