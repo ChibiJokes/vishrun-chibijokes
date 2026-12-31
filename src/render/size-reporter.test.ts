@@ -4,6 +4,7 @@ import {
   detectGrowthLoop,
   parseBoxShadowDownExtent,
   buildSizeReporterShell,
+  tallWidgetHeight,
 } from './size-reporter';
 import type { ChildMetrics } from './size-reporter';
 
@@ -120,6 +121,21 @@ test('detectGrowthLoop: identical negative deltas (shrinkage) → true (still pa
 test('detectGrowthLoop: only checks the last 4 samples (older history ignored)', () => {
   // Older history was chaotic; recent four are uniform-delta.
   expect(detectGrowthLoop([10, 99, 7, 100, 110, 120, 130])).toBe(true);
+});
+
+// ── tallWidgetHeight ─────────────────────────────────────────────────
+
+test('tallWidgetHeight: only heights above the host limit count', () => {
+  expect(tallWidgetHeight({ height: 6479 })).toBe(6479);
+  expect(tallWidgetHeight({ height: 4000 })).toBe(0);
+  expect(tallWidgetHeight({ height: 0 })).toBe(0);
+});
+
+test('tallWidgetHeight: bad or endless values are kept in bounds', () => {
+  expect(tallWidgetHeight(null)).toBe(0);
+  expect(tallWidgetHeight({ height: '9000' })).toBe(0);
+  expect(tallWidgetHeight({ height: Infinity })).toBe(0);
+  expect(tallWidgetHeight({ height: 1e9 })).toBe(60000);
 });
 
 // ── buildSizeReporterShell ───────────────────────────────────────────

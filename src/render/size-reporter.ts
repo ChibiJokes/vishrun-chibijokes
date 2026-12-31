@@ -53,6 +53,17 @@ export function computeContentHeight(
   return Math.ceil(Math.max(0, maxBottom));
 }
 
+/** The tallest frame Lumiverse allows (sandbox-frame.ts), and the most Vishrun adds to it. */
+export const HOST_FRAME_LIMIT_PX = 4000;
+export const TALL_WIDGET_LIMIT_PX = 60000;
+
+/** Reads a 'vishrun-tall-widget' payload. 0 means that Lumiverse's own height is enough. */
+export function tallWidgetHeight(payload: unknown): number {
+  const h = payload && typeof payload === 'object' ? (payload as { height?: unknown }).height : 0;
+  if (typeof h !== 'number' || !Number.isFinite(h) || h <= HOST_FRAME_LIMIT_PX) return 0;
+  return Math.min(TALL_WIDGET_LIMIT_PX, Math.ceil(h));
+}
+
 /** Preserved helper for compatibility with older tests/callers. */
 export function detectGrowthLoop(history: readonly number[]): boolean {
   if (history.length < 4) return false;
@@ -130,6 +141,24 @@ export function buildSizeReporterShell(): string {
     } catch (e) {}
   }
 
+  // Lumiverse never makes a frame taller than 4000px, so longer widgets were cut
+  // off. Anything above that is told to Vishrun, which gives the frame a minimum
+  // height. The 4000px also stopped widgets that keep growing with their own frame,
+  // so a widget that climbs ten times in a row although its text and width stayed the
+  // same is one of those, and Lumiverse's limit applies to it again.
+  var lastTall = 0, climbs = 0, sameAs = '', runaway = false;
+  function reportTall(h) {
+    if (!window.spindleSandbox || typeof window.spindleSandbox.postMessage !== 'function') return;
+    var tall = !runaway && h > 4000 ? h : 0;
+    if (tall === lastTall) return;
+    var same = window.innerWidth + ':' + document.body.textContent.length;
+    climbs = tall > lastTall && same === sameAs ? climbs + 1 : 0;
+    sameAs = same;
+    if (climbs >= 10) { runaway = true; tall = 0; }
+    lastTall = tall;
+    window.spindleSandbox.postMessage({ kind: 'vishrun-tall-widget', payload: { height: tall } });
+  }
+
   function measureAndPost() {
     scheduled = false;
     try {
@@ -149,6 +178,7 @@ export function buildSizeReporterShell(): string {
       if (window.spindleSandbox && typeof window.spindleSandbox.requestResize === 'function') {
         window.spindleSandbox.requestResize(h);
       }
+      reportTall(h);
     } catch (e) {}
   }
 
