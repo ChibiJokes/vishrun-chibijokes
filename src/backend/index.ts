@@ -5,6 +5,7 @@ import { installDispatchSlashHandler } from './dispatch-slash';
 import { installThHelpersHandler } from './th-helpers';
 import { installGenerateRelayHandler } from './generate-relay';
 import { installPreGenerationBridgeHandler } from './pre-generation-bridge';
+import { installScriptToolsBridgeHandler } from './script-tools-bridge';
 import { installUserMessageBridgeHandler } from './user-message-bridge';
 import {
   allowMessageRender,
@@ -197,6 +198,7 @@ installDispatchSlashHandler();
 installThHelpersHandler();
 installGenerateRelayHandler();
 installPreGenerationBridgeHandler();
+installScriptToolsBridgeHandler();
 installUserMessageBridgeHandler();
 installMessageRenderBridge();
 installNativeResourceBridge();

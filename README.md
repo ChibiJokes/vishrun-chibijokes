@@ -10,6 +10,24 @@ When the active character has `regex_scripts` entries, Vishrun watches messages 
 
 The engine is card-agnostic. No card-specific code lives in the extension; any card whose `regex_scripts` use the supported feature subset (placeholders or paired tags, raw regex source, `$0`/`$N` backreferences, self-contained HTML/CSS/JS replaceString) works without modification.
 
+## Tools for scripts
+
+A script can offer a tool to the model that writes the reply. The model calls it in the middle of the reply and goes on writing with the result, in the same message:
+
+```js
+const off = await window.__vishrunTools.register({
+  name: 'look_up_price',
+  description: 'Returns the price of an item in the shop.',
+  parameters: { type: 'object', properties: { item: { type: 'string' } }, required: ['item'] },
+}, async ({ item }) => prices[item] ?? 'Not for sale');
+
+off(); // takes the tool back
+```
+
+`register` rejects when tools are not allowed, so a script can fall back to something else. The handler may be asynchronous, gets `{ name, signal }` as its second argument, and has 25 seconds unless `timeoutMs` says otherwise. When no open page answers, the reply goes on without the tool.
+
+**Requires the `tools` permission**, function calling switched on in the active preset, and a model that supports it.
+
 ## External assets
 
 Widgets often reference external image URLs (e.g. character chibis hosted on catbox.moe). Vishrun supports them transparently:

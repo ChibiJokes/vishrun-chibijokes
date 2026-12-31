@@ -15,6 +15,7 @@
     "context_handler",
     "interceptor",
     "generation",
+    "tools",
     "world_books",
     "personas",
     "regex_scripts",
